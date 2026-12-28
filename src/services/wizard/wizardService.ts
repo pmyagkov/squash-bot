@@ -1,5 +1,5 @@
 import type { Context } from 'grammy'
-import type { HydratedStep } from './types'
+import type { HydratedStep, StepOption } from './types'
 import { ParseError, WizardCancelledError } from './types'
 import { renderStep } from '~/services/formatters/wizard'
 
@@ -9,6 +9,7 @@ interface MessageRef {
 }
 
 interface PendingWizard {
+  options?: StepOption[]
   step: HydratedStep<unknown>
   resolve: (value: unknown) => void
   reject: (error: Error) => void
@@ -64,6 +65,11 @@ export class WizardService {
         return
       }
 
+      const pending = this.pending.get(userId)
+      if (!pending || pending.step !== step) {
+        return
+      }
+      pending.options = options
       const rendered = renderStep(step, options)
       const sent = await ctx.reply(rendered.text, { reply_markup: rendered.keyboard })
       const entry = this.pending.get(userId)
@@ -99,7 +105,7 @@ export class WizardService {
     } catch (error) {
       if (error instanceof ParseError) {
         // Re-prompt with error — track the new message too
-        const rendered = renderStep(entry.step)
+        const rendered = renderStep(entry.step, entry.options)
         ctx
           .reply(`❌ ${error.message}\n\n${rendered.text}`, {
             reply_markup: rendered.keyboard,

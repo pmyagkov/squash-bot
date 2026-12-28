@@ -5,7 +5,7 @@ import {
   resolveScaffoldIdForSpawn,
   resolveDeletedEventId,
 } from './parsers'
-import { eventSelectStep, usernameStep, scaffoldSelectStep } from './steps'
+import { draftSelectStep, eventSelectStep, usernameStep, scaffoldSelectStep } from './steps'
 import { createMenuStep } from '~/commands/shared/menuStep'
 
 export const eventListDef: CommandDef<Record<string, never>> = {
@@ -15,7 +15,7 @@ export const eventListDef: CommandDef<Record<string, never>> = {
 
 export const eventAnnounceDef: CommandDef<{ eventId: string }> = {
   parser: resolveEventId,
-  steps: [eventSelectStep],
+  steps: [draftSelectStep],
 }
 
 export const eventCancelDef: CommandDef<{ eventId: string }> = {

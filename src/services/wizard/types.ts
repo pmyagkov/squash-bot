@@ -26,7 +26,7 @@ export interface WizardStep<T = string> {
   prompt: string
   columns?: number
   emptyMessage?: string
-  createLoader?: (container: AppContainer) => () => Promise<StepOption[]>
+  createLoader?: (container: AppContainer, userId?: number) => () => Promise<StepOption[]>
   parse?: (input: string) => T
 }
 

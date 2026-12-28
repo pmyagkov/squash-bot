@@ -174,9 +174,9 @@ Private scaffolds and events — announcements go to owner's DM, owner manages p
 **Private event behavior:**
 - Events inherit `isPrivate` from scaffold (or set via `private` arg on manual create)
 - Announcement sent to **owner's DM** instead of group chat (no pin)
-- Inline keyboard shows `[+ Participant]` / `[- Participant]` instead of `[I'm in]` / `[I'm out]`
-- Owner adds/removes participants via wizard picker
-- When owner adds a participant → that participant receives a personal DM with the announcement
+- The owner can join or leave and use the participant picker to manage other players.
+- The picker accepts a listed player by button, ID or case-insensitive @username. Skipped players can rejoin. Invalid input keeps the choices visible.
+- Adding a player reuses an existing private announcement when available.
 - Scaffold participants are auto-copied to event on creation
 - Any action (join, leave, skip, add/remove participant, court change) updates **all** participant DMs and the owner's DM
 - Privacy toggle in edit menu (cannot make public once announced privately)
@@ -276,8 +276,7 @@ Handled as part of the `/check-events` endpoint. See [architecture.md — Scenar
 
 Announce event in chat.
 
-**Actor:** Any user (for ad-hoc) / System (for scheduled)
-**Chat:** Main
+The owner or admin can send `/event announce <id>` or `/announce <id>` in a DM, including pasted code. Without an ID, the picker lists drafts they can announce, including past games. Closed games stay closed. Private games follow the private announcement flow above.
 
 **Flow:**
 1. User sends `/event announce ev_15` (or auto after scaffold event creation)
@@ -679,12 +678,7 @@ Change court count for event.
 
 ### event-finalize ✅
 
-Finalize session, create payment records, and send personal notifications.
-
-**Actor:** Any user
-**Chat:** Main (under announcement message)
-
-**Precondition:** Event has participants
+The owner or admin can finalize an announced session with at least one active player. The bot creates payment records and sends personal notifications. Replaying a stale finalize button or command after closure leaves the bills unchanged.
 
 **Related:** `event-payment-notifications`, `fallback-notification`
 
@@ -1316,7 +1310,7 @@ Use /help to see available commands.
 
 **Pending payments:** For each unpaid payment, bot resends the full personal payment DM (same format as `event-payment-notifications`) with the "✅ I paid" button.
 
-**Unfinalized events:** For each announced event past its datetime that the user owns, bot sends a reminder with a link to the announcement.
+For past announced events, the owner receives a reminder. Public games include a link to the announcement. Private games include commands to join if needed, finalize or cancel.
 
 **Purpose:**
 - Telegram bots can't initiate conversations with users
