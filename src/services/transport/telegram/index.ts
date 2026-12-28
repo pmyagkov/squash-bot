@@ -62,6 +62,18 @@ export class TelegramTransport {
     // Intercept plain text for wizard input (registered before bot.command handlers)
     this.bot.on('message:text', async (ctx, next) => {
       if (ctx.message.text.startsWith('/')) {
+        // Telegram can preserve code formatting instead of emitting a bot_command entity.
+        const pasted = /^\/(event|announce)(?=\s|$)/.exec(ctx.message.text)
+        if (
+          pasted &&
+          ctx.chat.type === 'private' &&
+          !ctx.message.forward_origin &&
+          !ctx.message.entities?.some((e) => e.type === 'bot_command' && e.offset === 0) &&
+          this.registeredBaseCommands.has(pasted[1])
+        ) {
+          await this.handleCommand(ctx, pasted[1])
+          return
+        }
         await next()
         return
       }
@@ -211,6 +223,9 @@ export class TelegramTransport {
           await this.logger.error(
             `Edit menu error: ${error instanceof Error ? error.message : String(error)}`
           )
+          await ctx
+            .reply('Could not complete the edit. Check the event and try again.')
+            .catch(() => {})
         })
       }
       await ctx.answerCallbackQuery()
@@ -281,7 +296,11 @@ export class TelegramTransport {
       }
     }
 
-    const rawText = ctx.message?.text ?? ''
+    let rawText = ctx.message?.text?.trimEnd() ?? ''
+    if (baseCommand === 'announce') {
+      baseCommand = 'event'
+      rawText = rawText.replace(/^\S+/, '/event announce')
+    }
     const args = rawText.split(/\s+/).slice(1)
 
     // Admin routing: /admin <base> <sub> <args...> → check admin, re-route

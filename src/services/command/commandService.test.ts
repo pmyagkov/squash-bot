@@ -122,7 +122,7 @@ describe('CommandService', () => {
     await service.run({ registered: registered as RegisteredCommand, args: [], ctx })
 
     // createLoader was called with container
-    expect(step.createLoader).toHaveBeenCalledWith(container)
+    expect(step.createLoader).toHaveBeenCalledWith(container, 123)
     // wizard.collect received hydrated step (with load, without createLoader)
     const hydratedStep = wizard.collect.mock.calls[0][0]
     expect(hydratedStep.load).toBe(loadFn)

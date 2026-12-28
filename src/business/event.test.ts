@@ -1014,7 +1014,7 @@ describe('EventBusiness', () => {
 
       expect(transport.answerCallback).toHaveBeenCalledWith(
         'cb_nopart',
-        'No participants to finalize'
+        expect.stringContaining('No participants to finalize')
       )
       expect(eventRepo.updateEvent).not.toHaveBeenCalled()
     })

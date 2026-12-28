@@ -97,6 +97,29 @@ export const eventPrivacyStep: WizardStep<boolean> = {
   },
 }
 
+export const draftSelectStep: WizardStep<string> = {
+  param: 'eventId',
+  type: 'select',
+  prompt: 'Choose an event to announce:',
+  emptyMessage: 'No events waiting for announcement.',
+  createLoader: (container, userId) => async () => {
+    const tz = container.resolve('config').timezone
+    const events = await container.resolve('eventRepository').getEvents()
+    const admin = await container.resolve('settingsRepository').getAdminId()
+    return events
+      .filter(
+        (e) =>
+          e.status === 'created' &&
+          userId &&
+          (e.ownerId === String(userId) || admin === String(userId))
+      )
+      .map((e) => ({
+        value: e.id,
+        label: dayjs(e.datetime).tz(tz).format('ddd, D MMM, HH:mm') + ' · ' + e.id,
+      }))
+  },
+}
+
 export const eventSelectStep: WizardStep<string> = {
   param: 'eventId',
   type: 'select',

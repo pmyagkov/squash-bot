@@ -44,7 +44,7 @@ export class CommandService {
           throw new Error(`No wizard step defined for param "${String(param)}"`)
         }
 
-        const hydrated = this.hydrateStep(step)
+        const hydrated = this.hydrateStep(step, ctx.from?.id)
         ;(result.parsed as Record<string, unknown>)[param as string] =
           await this.wizardService.collect(hydrated, ctx)
       }
@@ -84,11 +84,11 @@ export class CommandService {
     }
   }
 
-  private hydrateStep(step: WizardStep<unknown>): HydratedStep<unknown> {
+  private hydrateStep(step: WizardStep<unknown>, userId?: number): HydratedStep<unknown> {
     const { createLoader, ...rest } = step
     return {
       ...rest,
-      load: createLoader?.(this.container),
+      load: createLoader?.(this.container, userId),
     }
   }
 }

@@ -20,6 +20,7 @@ import utc from 'dayjs/plugin/utc'
 import timezone from 'dayjs/plugin/timezone'
 import { config } from '~/config'
 import { formatDate } from '~/ui/constants'
+import { code } from '~/helpers/format'
 
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -150,7 +151,15 @@ Use /help to see available commands.`
         const eventDate = dayjs.tz(event.datetime, config.timezone)
         let text = `⏰ Your event Squash ${formatDate(eventDate)} is not yet finalized`
 
-        if (event.telegramChatId && event.telegramMessageId) {
+        if (event.isPrivate) {
+          const players = await this.participantRepository.getEventParticipants(event.id)
+          if (
+            !players.some((p) => p.status === 'in' && p.participant.telegramId === event.ownerId)
+          ) {
+            text += `\nIf you played, join first: ${code('/event join ' + event.id)}`
+          }
+          text += `\nFinish: ${code('/event finalize ' + event.id)}\nCancel: ${code('/event cancel ' + event.id)}`
+        } else if (event.telegramChatId && event.telegramMessageId) {
           const chatIdStr = event.telegramChatId.replace(/^-100/, '')
           const url = `https://t.me/c/${chatIdStr}/${event.telegramMessageId}`
           text += `\n<a href="${url}">Go to announcement</a>`

@@ -118,7 +118,7 @@ describe('event-announce', () => {
       // Wizard auto-cancels when no events exist
       expect(api.sendMessage).toHaveBeenCalledWith(
         TEST_CHAT_ID,
-        expect.stringContaining('No announced events found.'),
+        expect.stringContaining('No events waiting for announcement.'),
         expect.anything()
       )
     })

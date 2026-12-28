@@ -2,7 +2,15 @@ import { InlineKeyboard, type Context } from 'grammy'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
 import timezone from 'dayjs/plugin/timezone'
-import type { Scaffold, DayOfWeek, Event, EventParticipant, EventStatus, Payment } from '~/types'
+import type {
+  Scaffold,
+  DayOfWeek,
+  Event,
+  EventParticipant,
+  EventStatus,
+  Participant,
+  Payment,
+} from '~/types'
 import { code } from '~/helpers/format'
 import { config } from '~/config'
 import { shouldTrigger } from '~/utils/timeOffset'
@@ -18,7 +26,7 @@ import type { SourceContext } from '~/services/command/types'
 import type { WizardService } from '~/services/wizard/wizardService'
 import type { WizardStep } from '~/services/wizard/types'
 import type { HydratedStep } from '~/services/wizard/types'
-import { WizardCancelledError } from '~/services/wizard/types'
+import { ParseError, WizardCancelledError } from '~/services/wizard/types'
 import type { ParticipantBusiness } from './participant'
 import type { AppContainer } from '../container'
 import type { EventRepo } from '~/storage/repo/event'
@@ -30,6 +38,37 @@ import type { NotificationRepo } from '~/storage/repo/notification'
 import type { EventAnnouncementRepo } from '~/storage/repo/eventAnnouncement'
 import type { Logger } from '~/services/logger'
 import type { Notification } from '~/types'
+
+function isEditable(event: Event): boolean {
+  return event.status === 'created' || event.status === 'announced'
+}
+
+function participantPicker(
+  choices: Participant[],
+  prompt: string,
+  emptyMessage: string
+): HydratedStep<string> {
+  return {
+    param: 'participantId',
+    type: 'select',
+    prompt,
+    emptyMessage,
+    load: async () => choices.map((p) => ({ value: p.id, label: formatParticipantLabel(p) })),
+    parse(input) {
+      const value = input.trim()
+      const byId = choices.find((p) => p.id === value)
+      if (byId) {
+        return byId.id
+      }
+      const handle = value.replace(/^@/, '').toLowerCase()
+      const matches = choices.filter((p) => handle && p.telegramUsername?.toLowerCase() === handle)
+      if (matches.length !== 1) {
+        throw new ParseError('Choose a listed participant or type their @username.')
+      }
+      return matches[0].id
+    },
+  }
+}
 
 const OWNER_ONLY_CALLBACK = 'Only the event owner can do this'
 const OWNER_ONLY_MESSAGE = '❌ Only the owner or admin can do this'
@@ -361,6 +400,7 @@ export class EventBusiness {
     )
 
     this.transport.ensureBaseCommand('event')
+    this.transport.ensureBaseCommand('announce')
     this.transport.ensureBaseCommand('admin')
     this.transport.ensureBaseCommand('payment')
   }
@@ -405,13 +445,37 @@ export class EventBusiness {
     return collector?.paymentInfo
   }
 
+  // Old Telegram messages can still have controls after an event is closed.
+  private async editableCallbackEvent(data: { messageId: number; callbackId: string }) {
+    const event = await this.resolveEventByMessageId(data.messageId)
+    if (!event || !isEditable(event)) {
+      await this.transport.answerCallback(
+        data.callbackId,
+        event ? 'This event is closed.' : 'Event not found'
+      )
+      return undefined
+    }
+    return event
+  }
+
+  private async editableCommandEvent(id: string, source: SourceContext) {
+    const event = await this.eventRepository.findById(id)
+    if (!event || !isEditable(event)) {
+      await this.transport.sendMessage(
+        source.chat.id,
+        event ? 'This event is closed.' : `❌ Event ${code(id)} not found`
+      )
+      return undefined
+    }
+    return event
+  }
+
   // === Callback Handlers ===
 
   private async handleJoin(data: CallbackTypes['event:join']): Promise<void> {
     console.log(`[JOIN] START cb=${data.callbackId} user=${data.userId}`)
-    const event = await this.resolveEventByMessageId(data.messageId)
+    const event = await this.editableCallbackEvent(data)
     if (!event) {
-      await this.transport.answerCallback(data.callbackId, 'Event not found')
       return
     }
 
@@ -482,9 +546,8 @@ export class EventBusiness {
 
   private async handleLeave(data: CallbackTypes['event:leave']): Promise<void> {
     console.log(`[LEAVE] START cb=${data.callbackId} user=${data.userId}`)
-    const event = await this.resolveEventByMessageId(data.messageId)
+    const event = await this.editableCallbackEvent(data)
     if (!event) {
-      await this.transport.answerCallback(data.callbackId, 'Event not found')
       return
     }
 
@@ -554,9 +617,8 @@ export class EventBusiness {
   }
 
   private async handleAddCourt(data: CallbackTypes['event:add-court']): Promise<void> {
-    const event = await this.resolveEventByMessageId(data.messageId)
+    const event = await this.editableCallbackEvent(data)
     if (!event) {
-      await this.transport.answerCallback(data.callbackId, 'Event not found')
       return
     }
 
@@ -594,9 +656,8 @@ export class EventBusiness {
   }
 
   private async handleRemoveCourt(data: CallbackTypes['event:delete-court']): Promise<void> {
-    const event = await this.resolveEventByMessageId(data.messageId)
+    const event = await this.editableCallbackEvent(data)
     if (!event) {
-      await this.transport.answerCallback(data.callbackId, 'Event not found')
       return
     }
 
@@ -639,9 +700,8 @@ export class EventBusiness {
   }
 
   private async handleFinalize(data: CallbackTypes['event:finalize']): Promise<void> {
-    const event = await this.resolveEventByMessageId(data.messageId)
+    const event = await this.editableCallbackEvent(data)
     if (!event) {
-      await this.transport.answerCallback(data.callbackId, 'Event not found')
       return
     }
 
@@ -650,10 +710,20 @@ export class EventBusiness {
       return
     }
 
+    if (event.status !== 'announced') {
+      await this.transport.answerCallback(
+        data.callbackId,
+        'This event is not open for finalization.'
+      )
+      return
+    }
     const allParticipants = await this.participantRepository.getEventParticipants(event.id)
     const participants = allParticipants.filter((ep) => ep.status === 'in')
     if (participants.length === 0) {
-      await this.transport.answerCallback(data.callbackId, 'No participants to finalize')
+      await this.transport.answerCallback(
+        data.callbackId,
+        'No participants to finalize. Join, add a player or cancel the event.'
+      )
       return
     }
 
@@ -723,9 +793,8 @@ export class EventBusiness {
   }
 
   private async handleCancel(data: CallbackTypes['event:cancel']): Promise<void> {
-    const event = await this.resolveEventByMessageId(data.messageId)
+    const event = await this.editableCallbackEvent(data)
     if (!event) {
-      await this.transport.answerCallback(data.callbackId, 'Event not found')
       return
     }
 
@@ -1018,9 +1087,8 @@ export class EventBusiness {
   // === CommandDef Handlers (Phase 1 stubs) ===
 
   private async handleJoinFromDef(data: { eventId: string }, source: SourceContext): Promise<void> {
-    const event = await this.eventRepository.findById(data.eventId)
+    const event = await this.editableCommandEvent(data.eventId, source)
     if (!event) {
-      await this.transport.sendMessage(source.chat.id, `❌ Event ${code(data.eventId)} not found`)
       return
     }
 
@@ -1057,9 +1125,8 @@ export class EventBusiness {
     data: { eventId: string },
     source: SourceContext
   ): Promise<void> {
-    const event = await this.eventRepository.findById(data.eventId)
+    const event = await this.editableCommandEvent(data.eventId, source)
     if (!event) {
-      await this.transport.sendMessage(source.chat.id, `❌ Event ${code(data.eventId)} not found`)
       return
     }
 
@@ -1095,9 +1162,8 @@ export class EventBusiness {
     data: { eventId: string },
     source: SourceContext
   ): Promise<void> {
-    const event = await this.eventRepository.findById(data.eventId)
+    const event = await this.editableCommandEvent(data.eventId, source)
     if (!event) {
-      await this.transport.sendMessage(source.chat.id, `❌ Event ${code(data.eventId)} not found`)
       return
     }
 
@@ -1138,9 +1204,8 @@ export class EventBusiness {
     data: { eventId: string },
     source: SourceContext
   ): Promise<void> {
-    const event = await this.eventRepository.findById(data.eventId)
+    const event = await this.editableCommandEvent(data.eventId, source)
     if (!event) {
-      await this.transport.sendMessage(source.chat.id, `❌ Event ${code(data.eventId)} not found`)
       return
     }
 
@@ -1192,9 +1257,8 @@ export class EventBusiness {
     data: { eventId: string },
     source: SourceContext
   ): Promise<void> {
-    const event = await this.eventRepository.findById(data.eventId)
+    const event = await this.editableCommandEvent(data.eventId, source)
     if (!event) {
-      await this.transport.sendMessage(source.chat.id, `❌ Event ${code(data.eventId)} not found`)
       return
     }
 
@@ -1207,13 +1271,20 @@ export class EventBusiness {
       return
     }
 
+    if (event.status !== 'announced') {
+      await this.transport.sendMessage(source.chat.id, 'This event is not open for finalization.')
+      return
+    }
     const allFinalizeParticipants = await this.participantRepository.getEventParticipants(event.id)
     const participants = allFinalizeParticipants.filter((ep) => ep.status === 'in')
     if (participants.length === 0) {
       if (source.type === 'callback') {
         await this.transport.answerCallback(source.callbackId, 'No participants to finalize')
       } else {
-        await this.transport.sendMessage(source.chat.id, '❌ No participants to finalize')
+        await this.transport.sendMessage(
+          source.chat.id,
+          `❌ No participants to finalize. If you played, join first:\n${code('/event join ' + event.id)}\nIf the game did not happen:\n${code('/event cancel ' + event.id)}`
+        )
       }
       return
     }
@@ -1945,11 +2016,13 @@ export class EventBusiness {
       return
     }
 
-    if (event.status === 'announced') {
-      await this.transport.sendMessage(
-        source.chat.id,
-        `ℹ️ Event ${code(event.id)} is already announced`
-      )
+    if (!(await isOwnerOrAdmin(source.user.id, event.ownerId, this.settingsRepository))) {
+      await this.transport.sendMessage(source.chat.id, OWNER_ONLY_MESSAGE)
+      return
+    }
+    if (event.status !== 'created') {
+      const reason = event.status === 'announced' ? 'is already announced' : 'is closed'
+      await this.transport.sendMessage(source.chat.id, `ℹ️ Event ${code(event.id)} ${reason}`)
       return
     }
 
@@ -2032,9 +2105,8 @@ export class EventBusiness {
     data: { eventId: string },
     source: SourceContext
   ): Promise<void> {
-    const event = await this.eventRepository.findById(data.eventId)
+    const event = await this.editableCommandEvent(data.eventId, source)
     if (!event) {
-      await this.transport.sendMessage(source.chat.id, `❌ Event ${code(data.eventId)} not found`)
       return
     }
 
@@ -2806,7 +2878,7 @@ export class EventBusiness {
     const messageId = ctx.callbackQuery!.message!.message_id
 
     // Only allow editing events in editable statuses
-    if (['cancelled', 'finalized', 'paid'].includes(event.status)) {
+    if (!isEditable(event)) {
       if (action !== 'done') {
         return
       }
@@ -2903,23 +2975,15 @@ export class EventBusiness {
       }
       case '+participant': {
         const currentParticipants = await this.participantRepository.getEventParticipants(entityId)
-        const currentIds = new Set(currentParticipants.map((p) => p.participantId))
-        const addStep: HydratedStep<string> = {
-          param: 'participantId',
-          type: 'select',
-          prompt: 'Choose a participant to add:',
-          emptyMessage: `No participants available. Ask them to <a href="https://t.me/${ctx.me.username}">start a chat with me</a>.`,
-          load: async () => {
-            const all = await this.participantRepository.getParticipants()
-            return all
-              .filter((p) => !currentIds.has(p.id))
-              .map((p) => ({
-                value: p.id,
-                label: p.telegramUsername ? `@${p.telegramUsername}` : p.displayName,
-              }))
-          },
-          parse: (v: string) => v,
-        }
+        const currentIds = new Set(
+          currentParticipants.filter((p) => p.status === 'in').map((p) => p.participantId)
+        )
+        const all = await this.participantRepository.getParticipants()
+        const addStep = participantPicker(
+          all.filter((p) => !currentIds.has(p.id)),
+          'Choose a participant to add:',
+          `No participants available. Ask them to <a href="https://t.me/${ctx.me.username}">start a chat with me</a>.`
+        )
         try {
           const participantId = await this.wizardService.collect(addStep, ctx)
           await this.participantRepository.addToEvent(entityId, participantId)
@@ -2935,8 +2999,13 @@ export class EventBusiness {
           }
 
           // For private events, send a personal DM to the newly added participant
-          if (event.isPrivate) {
-            if (addedParticipant?.telegramId) {
+          if (
+            event.isPrivate &&
+            addedParticipant?.telegramId &&
+            addedParticipant.telegramId !== event.ownerId
+          ) {
+            const announcements = await this.eventAnnouncementRepository.getByEventId(entityId)
+            if (!announcements.some((a) => a.telegramChatId === addedParticipant.telegramId)) {
               const participants = await this.participantRepository.getEventParticipants(entityId)
               const messageText = formatAnnouncementText(event, participants)
               const keyboard = buildInlineKeyboard('announced', true, entityId, false)
@@ -2967,25 +3036,14 @@ export class EventBusiness {
         return
       }
       case '-participant': {
-        const participantsForRemove =
+        const participantsForRemove = (
           await this.participantRepository.getEventParticipants(entityId)
-        if (participantsForRemove.length === 0) {
-          return
-        }
-        const removeStep: HydratedStep<string> = {
-          param: 'participantId',
-          type: 'select',
-          prompt: 'Choose a participant to remove:',
-          emptyMessage: 'No participants to remove.',
-          load: async () =>
-            participantsForRemove.map((p) => ({
-              value: p.participantId,
-              label: p.participant.telegramUsername
-                ? `@${p.participant.telegramUsername}`
-                : p.participant.displayName,
-            })),
-          parse: (v: string) => v,
-        }
+        ).filter((p) => p.status === 'in')
+        const removeStep = participantPicker(
+          participantsForRemove.map((p) => p.participant),
+          'Choose a participant to remove:',
+          'No participants to remove.'
+        )
         try {
           const participantId = await this.wizardService.collect(removeStep, ctx)
           await this.participantRepository.removeFromEvent(entityId, participantId)
