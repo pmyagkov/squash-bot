@@ -43,17 +43,18 @@ const userCallbackParser = (ctx: Context) => {
   }
 }
 
-const paymentCallbackParser = (ctx: Context) => {
+const eventIdCallbackParser = (ctx: Context) => {
   const base = baseCallbackParser(ctx)
   const parts = ctx.callbackQuery?.data?.split(':') ?? []
   const eventId = parts[2]
   if (!eventId) {
-    throw new ParseError('Missing event ID in payment callback')
+    throw new ParseError('Missing event ID in callback')
   }
   return { ...base, eventId }
 }
 
 export const callbackParsers: CallbackParsers = {
+  'event:announce': eventIdCallbackParser,
   'event:join': userCallbackParser,
   'event:leave': userCallbackParser,
   'event:add-court': baseCallbackParser,
@@ -62,6 +63,6 @@ export const callbackParsers: CallbackParsers = {
   'event:cancel': baseCallbackParser,
   'event:undo-cancel': baseCallbackParser,
   'event:undo-finalize': baseCallbackParser,
-  'payment:mark-paid': paymentCallbackParser,
-  'payment:undo-mark-paid': paymentCallbackParser,
+  'payment:mark-paid': eventIdCallbackParser,
+  'payment:undo-mark-paid': eventIdCallbackParser,
 }

@@ -79,7 +79,6 @@ import {
   buildInlineKeyboard,
   buildReminderKeyboard,
   formatAnnouncementText,
-  formatEventMessage,
   formatPersonalPaymentText,
   formatPaidPersonalPaymentText,
   formatFallbackNotificationText,
@@ -288,6 +287,18 @@ export class EventBusiness {
     this.transport.onCallback('event:delete-court', (data) => this.handleRemoveCourt(data))
     this.transport.onCallback('event:finalize', (data) => this.handleFinalize(data))
     this.transport.onCallback('event:cancel', (data) => this.handleCancel(data))
+    this.transport.onCallback('event:announce', (data) =>
+      this.handleAnnounceFromDef(
+        data,
+        {
+          type: 'callback',
+          callbackId: data.callbackId,
+          chat: { id: data.chatId, type: data.chatType },
+          user: { id: data.userId },
+        },
+        data.messageId
+      )
+    )
     this.transport.onCallback('event:undo-cancel', (data) => this.handleRestore(data))
     this.transport.onCallback('event:undo-finalize', (data) => this.handleUnfinalize(data))
     this.transport.onCallback('payment:mark-paid', (data) => this.handlePaymentMark(data))
@@ -1679,28 +1690,46 @@ export class EventBusiness {
 
     // Create event
     const defaultCollectorId = await this.participantBusiness.resolveDefaultCollectorId()
-    const event = await this.eventRepository.createEvent({
-      datetime,
-      courts: data.courts,
-      status: 'created',
-      ownerId: String(source.user.id),
-      isPrivate: data.isPrivate,
-      collectorId: defaultCollectorId ?? undefined,
-    })
+    await this.createManualEvent(
+      {
+        datetime,
+        courts: data.courts,
+        ownerId: String(source.user.id),
+        isPrivate: data.isPrivate,
+        collectorId: defaultCollectorId ?? undefined,
+      },
+      source
+    )
+  }
 
-    // Format success message
+  private async createManualEvent(
+    data: Parameters<EventRepo['createEvent']>[0],
+    source: SourceContext
+  ): Promise<void> {
+    const creatorId = String(source.user.id)
+    const creator = await this.participantBusiness.ensureRegistered(creatorId, source.user.username)
+    const event = await this.eventRepository.createEvent({
+      ...data,
+      status: 'created',
+      creatorParticipantId: creator.id,
+    })
     const dateFormatted = formatDate(dayjs.tz(event.datetime, config.timezone))
     const entityText = formatEventListItem(event, dateFormatted)
+    const origin = event.scaffoldId ? ` from ${code(event.scaffoldId)}` : ''
+    const canAnnounce = await isOwnerOrAdmin(source.user.id, event.ownerId, this.settingsRepository)
+    const keyboard = canAnnounce
+      ? new InlineKeyboard().text('📢 Announce', `event:announce:${event.id}`)
+      : undefined
     await this.transport.sendMessage(
       source.chat.id,
-      `📅 Event created\n\n${entityText}\n\nTo announce: ${code(`/event announce ${event.id}`)}`
+      `📅 Event created${origin}\n\n${entityText}`,
+      keyboard
     )
-    const owner = await this.participantRepository.findByTelegramId(String(source.user.id))
-    void this.transport.logEvent({
-      type: 'event_created',
-      event,
-      owner: owner ?? undefined,
-    })
+    const owner =
+      event.ownerId === creatorId
+        ? creator
+        : await this.participantRepository.findByTelegramId(event.ownerId)
+    void this.transport.logEvent({ type: 'event_created', event, owner })
   }
 
   // === Admin Command Handlers ===
@@ -2008,36 +2037,55 @@ export class EventBusiness {
 
   private async handleAnnounceFromDef(
     data: { eventId: string },
-    source: SourceContext
+    source: SourceContext,
+    messageId?: number
   ): Promise<void> {
+    const reject = async (message: string) => {
+      if (source.type === 'callback') {
+        await this.transport.answerCallback(source.callbackId, message)
+      } else {
+        await this.transport.sendMessage(source.chat.id, message)
+      }
+    }
     const event = await this.eventRepository.findById(data.eventId)
+    const label = source.type === 'callback' ? data.eventId : code(data.eventId)
     if (!event) {
-      await this.transport.sendMessage(source.chat.id, `❌ Event ${code(data.eventId)} not found`)
+      await reject(`❌ Event ${label} not found`)
       return
     }
-
     if (!(await isOwnerOrAdmin(source.user.id, event.ownerId, this.settingsRepository))) {
-      await this.transport.sendMessage(source.chat.id, OWNER_ONLY_MESSAGE)
+      await reject(source.type === 'callback' ? OWNER_ONLY_CALLBACK : OWNER_ONLY_MESSAGE)
       return
     }
     if (event.status !== 'created') {
       const reason = event.status === 'announced' ? 'is already announced' : 'is closed'
-      await this.transport.sendMessage(source.chat.id, `ℹ️ Event ${code(event.id)} ${reason}`)
+      await reject(`ℹ️ Event ${label} ${reason}`)
       return
     }
-
+    if (source.type === 'callback') {
+      await this.transport.answerCallback(source.callbackId)
+    }
+    let updated: Event
     try {
-      await this.announceEvent(event.id, source.user.id)
-      const updatedEvent = await this.eventRepository.findById(event.id)
-      const announcedDate = formatDate(dayjs.tz(event.datetime, config.timezone))
-      const entityText = formatEventListItem(updatedEvent ?? event, announcedDate)
-      await this.transport.sendMessage(source.chat.id, `📢 Event announced\n\n${entityText}`)
+      updated = await this.announceEvent(event.id, source.user.id)
     } catch (error) {
       await this.transport.sendMessage(
         source.chat.id,
         `❌ Failed to announce event: ${error instanceof Error ? error.message : String(error)}`
       )
+      return
     }
+    const announcedDate = formatDate(dayjs.tz(updated.datetime, config.timezone))
+    const text = `📢 Event announced\n\n${formatEventListItem(updated, announcedDate)}`
+    if (messageId !== undefined) {
+      try {
+        await this.transport.editMessage(source.chat.id, messageId, text)
+        return
+      } catch (error) {
+        void this.logger.warn(`Could not update draft confirmation for ${event.id}: ${error}`)
+      }
+    }
+    await this.transport.sendMessage(source.chat.id, text)
   }
 
   private async handleSpawnFromDef(
@@ -2077,28 +2125,17 @@ export class EventBusiness {
     }
 
     // Create event
-    const event = await this.eventRepository.createEvent({
-      scaffoldId: scaffold.id,
-      datetime: nextOccurrence,
-      courts: scaffold.defaultCourts,
-      status: 'created',
-      ownerId,
-      collectorId: scaffold.collectorId,
-    })
-
-    // Format success message
-    const dateFormatted = formatDate(dayjs.tz(event.datetime, config.timezone))
-    const entityText = formatEventListItem(event, dateFormatted)
-    await this.transport.sendMessage(
-      source.chat.id,
-      `📅 Event created from ${code(scaffold.id)}\n\n${entityText}\n\nTo announce: ${code(`/event announce ${event.id}`)}`
+    await this.createManualEvent(
+      {
+        scaffoldId: scaffold.id,
+        datetime: nextOccurrence,
+        courts: scaffold.defaultCourts,
+        ownerId,
+        isPrivate: scaffold.isPrivate,
+        collectorId: scaffold.collectorId,
+      },
+      source
     )
-    const owner = await this.participantRepository.findByTelegramId(ownerId)
-    void this.transport.logEvent({
-      type: 'event_created',
-      event,
-      owner: owner ?? undefined,
-    })
   }
 
   private async handleCancelCommandFromDef(
@@ -2439,15 +2476,29 @@ export class EventBusiness {
    * Announces an event to Telegram and updates its status
    */
   async announceEvent(id: string, actorUserId?: number): Promise<Event> {
-    const event = await this.eventRepository.findById(id)
-    if (!event) {
-      throw new Error(`Event ${id} not found`)
+    if (!this.eventLock.acquire(id)) {
+      throw new Error('Operation already in progress')
     }
+    try {
+      const event = await this.eventRepository.findById(id)
+      if (!event) {
+        throw new Error(`Event ${id} not found`)
+      }
+      if (event.status !== 'created') {
+        throw new Error('Event is no longer a draft')
+      }
+      return await this.publishEvent(event, actorUserId)
+    } finally {
+      this.eventLock.release(id)
+    }
+  }
 
+  private async publishEvent(event: Event, actorUserId?: number): Promise<Event> {
+    const id = event.id
+    const eventParticipants = await this.participantRepository.getEventParticipants(id)
+    const messageText = formatAnnouncementText(event, eventParticipants)
     if (event.isPrivate) {
       // Private event: send personal DM to each participant + owner
-      const messageText = formatEventMessage(event)
-      const eventParticipants = await this.participantRepository.getEventParticipants(event.id)
       const playingParticipants = eventParticipants.filter((ep) => ep.status === 'in')
 
       let firstMessageId: number | undefined
@@ -2462,6 +2513,9 @@ export class EventBusiness {
         const keyboard = buildInlineKeyboard('announced', true, event.id, isOwner)
         try {
           const msgId = await this.transport.sendMessage(participantChatId, messageText, keyboard)
+          if (!msgId) {
+            continue
+          }
           await this.eventAnnouncementRepository.create(
             event.id,
             String(msgId),
@@ -2487,6 +2541,9 @@ export class EventBusiness {
         const keyboard = buildInlineKeyboard('announced', true, event.id, true)
         try {
           const msgId = await this.transport.sendMessage(ownerChatId, messageText, keyboard)
+          if (!msgId) {
+            throw new Error('Telegram rate limit')
+          }
           await this.eventAnnouncementRepository.create(
             event.id,
             String(msgId),
@@ -2501,9 +2558,12 @@ export class EventBusiness {
         }
       }
 
+      if (!firstMessageId) {
+        throw new Error('No private announcement was delivered. Please try again.')
+      }
       // Update event status (keep legacy fields for backward compatibility)
       const updatedEvent = await this.eventRepository.updateEvent(id, {
-        telegramMessageId: firstMessageId ? String(firstMessageId) : undefined,
+        telegramMessageId: String(firstMessageId),
         telegramChatId: firstChatId ? String(firstChatId) : undefined,
         status: 'announced',
       })
@@ -2541,9 +2601,11 @@ export class EventBusiness {
     }
 
     // Send announcement to group chat (join/leave only)
-    const messageText = formatEventMessage(event)
     const groupKeyboard = buildInlineKeyboard('announced', false, event.id, false)
     const messageId = await this.transport.sendMessage(chatId, messageText, groupKeyboard)
+    if (!messageId) {
+      throw new Error('Telegram rate limit. Please try again.')
+    }
 
     // Pin group message
     try {

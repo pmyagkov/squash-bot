@@ -47,6 +47,94 @@ describe('recover past private events', () => {
     await tick()
   }
 
+  it.each(['', ' private'])('joins the creator once before announcement (%s)', async (flag) => {
+    await command('/event create tomorrow 19:00 1' + flag)
+    const [event] = await container.resolve('eventRepository').getEvents()
+    expect(event.status).toBe('created')
+    const roster = () => container.resolve('participantRepository').getEventParticipants(event.id)
+    expect(await roster()).toMatchObject([
+      { status: 'in', participations: 1, participant: { telegramId: String(owner.userId) } },
+    ])
+    const confirmation = api.sendMessage.mock.calls.find(([, text]) =>
+      text.includes('Event created')
+    )!
+    expect(confirmation[1]).not.toContain('/event announce')
+    expect(confirmation[2]?.reply_markup).toMatchObject({
+      inline_keyboard: [[{ text: '📢 Announce', callback_data: `event:announce:${event.id}` }]],
+    })
+    api.sendMessage.mockClear()
+    await click(`event:announce:${event.id}`, 55)
+    expect((await container.resolve('eventRepository').findById(event.id))?.status).toBe(
+      'announced'
+    )
+    expect(api.editMessageText.mock.calls[0]?.slice(0, 3)).toEqual([
+      owner.chatId,
+      55,
+      expect.stringContaining('Event announced'),
+    ])
+    expect(api.editMessageText.mock.calls[0]?.[3]?.reply_markup).toBeUndefined()
+    expect(api.answerCallbackQuery).toHaveBeenCalledTimes(1)
+    await click(`event:announce:${event.id}`, 55)
+    const messages = api.sendMessage.mock.calls.filter(([, text]) => text.includes('Squash:'))
+    expect(messages).toHaveLength(flag ? 1 : 2)
+    for (const [, text] of messages) expect(text).toContain('Playing — 1:\n@player')
+    expect(await roster()).toMatchObject([{ status: 'in', participations: 1 }])
+  })
+
+  it('does not add the creator back on publish after opting out', async () => {
+    await command('/event create tomorrow 19:00 1 private')
+    const [event] = await container.resolve('eventRepository').getEvents()
+    const repo = container.resolve('participantRepository')
+    const [seat] = await repo.getEventParticipants(event.id)
+    expect(seat).toBeDefined()
+    await repo.markAsOut(event.id, seat.participantId)
+    await click(`event:announce:${event.id}`, 56)
+    expect((await container.resolve('eventRepository').findById(event.id))?.status).toBe(
+      'announced'
+    )
+    expect(await repo.getEventParticipants(event.id)).toMatchObject([
+      { status: 'out', participations: 0 },
+    ])
+  })
+
+  it('rejects a button for someone else’s draft or a cancelled game', async () => {
+    const other = await create('222222')
+    const mine = await create()
+    const repo = container.resolve('eventRepository')
+    await repo.updateEvent(mine.id, { status: 'cancelled' })
+    await click(`event:announce:${other.id}`, 55)
+    await click(`event:announce:${mine.id}`, 56)
+    expect((await repo.findById(other.id))?.status).toBe('created')
+    expect((await repo.findById(mine.id))?.status).toBe('cancelled')
+    expect(api.answerCallbackQuery.mock.calls[0]?.[1]?.text).toMatch(/owner/i)
+    expect(api.answerCallbackQuery.mock.calls[1]?.[1]?.text).toMatch(/closed/i)
+  })
+
+  it('rolls back a draft when its initial signup fails', async () => {
+    const repo = container.resolve('eventRepository')
+    await expect(
+      repo.createEvent({
+        datetime: new Date(),
+        ownerId: String(owner.userId),
+        courts: 1,
+        creatorParticipantId: 'pt_missing',
+      })
+    ).rejects.toThrow(/foreign key/i)
+    expect(await repo.getEvents()).toHaveLength(0)
+  })
+
+  it('keeps the button usable if the private announcement could not be delivered', async () => {
+    await command('/event create tomorrow 19:00 1 private')
+    const repo = container.resolve('eventRepository')
+    const [event] = await repo.getEvents()
+    api.sendMessage.mockRejectedValueOnce(new Error('Telegram unavailable'))
+    await click(`event:announce:${event.id}`, 55)
+    expect((await repo.findById(event.id))?.status).toBe('created')
+    expect(api.editMessageText).not.toHaveBeenCalled()
+    await click(`event:announce:${event.id}`, 55)
+    expect((await repo.findById(event.id))?.status).toBe('announced')
+  })
+
   async function skipped() {
     const event = await create()
     const repo = container.resolve('participantRepository')

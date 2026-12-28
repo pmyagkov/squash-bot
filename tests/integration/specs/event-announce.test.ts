@@ -398,6 +398,7 @@ describe('event-announce', () => {
       })
 
       await bot.handleUpdate(update)
+      await tick()
 
       // Check announcement message format
       expect(api.sendMessage).toHaveBeenCalledWith(

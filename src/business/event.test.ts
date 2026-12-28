@@ -387,7 +387,8 @@ describe('EventBusiness', () => {
       )
       expect(transport.sendMessage).toHaveBeenCalledWith(
         TEST_CONFIG.chatId,
-        expect.stringContaining('Event created')
+        expect.stringContaining('Event created'),
+        expect.anything()
       )
     })
 

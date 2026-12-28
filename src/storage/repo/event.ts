@@ -1,6 +1,6 @@
 import { nanoid } from 'nanoid'
 import { db } from '~/storage/db'
-import { events } from '~/storage/db/schema'
+import { events, eventParticipants } from '~/storage/db/schema'
 import { eq, isNull, isNotNull, and } from 'drizzle-orm'
 import type { Event, EventStatus } from '~/types'
 
@@ -53,6 +53,7 @@ export class EventRepo {
     ownerId: string
     collectorId?: string
     isPrivate?: boolean
+    creatorParticipantId?: string
   }): Promise<Event> {
     const id = `ev_${nanoid(8)}`
     const status = data.status || 'created'
@@ -62,20 +63,47 @@ export class EventRepo {
       throw new Error(`Invalid status: ${status}. Valid values: ${EVENT_STATUSES.join(', ')}`)
     }
 
-    const [event] = await db
-      .insert(events)
-      .values({
-        id,
-        scaffoldId: data.scaffoldId ?? null,
-        datetime: data.datetime,
-        courts: data.courts,
-        status,
-        ownerId: data.ownerId,
-        collectorId: data.collectorId ?? null,
-        isPrivate: data.isPrivate ?? false,
-      })
-      .returning()
+    const values = {
+      id,
+      scaffoldId: data.scaffoldId ?? null,
+      datetime: data.datetime,
+      courts: data.courts,
+      status,
+      ownerId: data.ownerId,
+      collectorId: data.collectorId ?? null,
+      isPrivate: data.isPrivate ?? false,
+    }
+    if (!data.creatorParticipantId) {
+      const [event] = await db.insert(events).values(values).returning()
+      return this.toDomain(event)
+    }
 
+    // The scheduler must never see a new manual draft without its creator.
+    const seat = {
+      eventId: id,
+      participantId: data.creatorParticipantId,
+      status: 'in',
+      participations: 1,
+    }
+    const event = await db.transaction<typeof events.$inferSelect>((tx) => {
+      const draft = tx.insert(events).values(values).returning()
+      const signup = tx.insert(eventParticipants).values(seat)
+      // better-sqlite3 requires a synchronous transaction callback.
+      if (
+        'get' in draft &&
+        typeof draft.get === 'function' &&
+        'run' in signup &&
+        typeof signup.run === 'function'
+      ) {
+        const row = draft.get()
+        signup.run()
+        return row
+      }
+      return draft.then(async ([row]) => {
+        await signup
+        return row
+      })
+    })
     return this.toDomain(event)
   }
 
