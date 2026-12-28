@@ -209,8 +209,8 @@ Create one-time event outside regular schedule.
 **Flow:**
 1. User sends `/event create 2024-01-20 19:00 2`
 2. Bot parses date (absolute or relative: today, tomorrow, sat, next tue)
-3. Bot creates event in Notion (status: created)
-4. Bot replies: `✅ Created event ev_xxx (Sat 20 Jan 19:00, 2 courts). To announce: /event announce ev_xxx`
+3. The bot saves the draft and signs up its creator for one place in the same transaction, for both private and public games.
+4. The confirmation includes a **📢 Announce** button. The creator can leave before publishing.
 
 **Date formats:**
 - Absolute: 2024-01-20
@@ -238,8 +238,8 @@ Create event manually from scaffold template.
 2. Bot finds scaffold by ID
 3. Bot calculates next occurrence date/time
 4. Bot checks if event already exists for this scaffold + datetime
-5. Bot creates event in Notion (status: created)
-6. Bot replies: `✅ Created event ev_xxx from scaffold sc_1 (Tue 21 Jan 21:00, 2 courts). To announce: /event announce ev_xxx`
+5. The bot creates a draft with the scaffold's privacy and owner, and signs up the person who ran `/event spawn`. Scheduled events keep their configured roster.
+6. The confirmation includes **📢 Announce** if the requester is the owner or an admin.
 
 **Errors:**
 - Missing scaffold ID → `Usage: /event create-by-scaffold <scaffold-id>\n\nExample: /event create-by-scaffold sc_a1b2`
@@ -279,7 +279,7 @@ Announce event in chat.
 The owner or admin can send `/event announce <id>` or `/announce <id>` in a DM, including pasted code. Without an ID, the picker lists drafts they can announce, including past games. Closed games stay closed. Private games follow the private announcement flow above.
 
 **Flow:**
-1. User sends `/event announce ev_15` (or auto after scaffold event creation)
+1. The owner or admin taps **📢 Announce** or sends `/event announce ev_15`. Publication shows the existing roster and preserves any opt-outs. The scheduler can also publish a draft.
 2. Bot unpins all previously pinned announcements (group + owner DM)
 3. Bot sends announcement to group with join/leave buttons
 4. Bot pins group message
@@ -287,7 +287,7 @@ The owner or admin can send `/event announce <id>` or `/announce <id>` in a DM, 
 6. Bot pins owner DM message
 7. Bot saves announcement records (group + owner DM)
 8. Bot updates event status → announced
-9. Bot replies: `✅ Event ev_15 announced`
+9. For a button press, the bot updates the confirmation to **📢 Event announced** and removes the button. If delivery fails, the draft remains available for retry.
 
 **Message format:**
 ```

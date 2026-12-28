@@ -61,7 +61,9 @@ export function mockSettingsRepo() {
  * Mock for ParticipantRepo
  */
 export function mockParticipantRepo() {
-  return mockClass<typeof ParticipantRepo>()
+  const mock = mockClass<typeof ParticipantRepo>()
+  mock.getEventParticipants.mockResolvedValue([])
+  return mock
 }
 
 /**

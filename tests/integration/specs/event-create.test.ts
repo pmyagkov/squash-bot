@@ -140,12 +140,14 @@ describe('event-create', () => {
           expect(call![1]).toContain('📅 Event created')
           expect(call![1]).toContain('🏟 Courts: 2')
           expect(call![1]).toContain(`<code>${event.id}</code>`)
-          expect(call![1]).toContain(`To announce: <code>/event announce ${event.id}</code>`)
-          // Check message format: should match pattern
-          // Format: "📅 Event created\n\nDay, DD Mon, HH:mm\n🏟 Courts: N | STATUS | PRIVACY | <code>ev_xxx</code>\nTo announce: <code>/event announce ev_xxx</code>"
-          // Note: nanoid can generate IDs with hyphens and underscores, so we use [\w-]+ instead of \w+
+          expect(call![1]).not.toContain('/event announce')
+          expect(call![2]?.reply_markup).toMatchObject({
+            inline_keyboard: [
+              [{ text: '📢 Announce', callback_data: `event:announce:${event.id}` }],
+            ],
+          })
           expect(call![1]).toMatch(
-            /^📅 Event created\n\n[A-Za-z]{3}, \d{1,2} [A-Za-z]{3}, \d{2}:\d{2}\n🏟 Courts: \d+ \| .+ \| .+ \| <code>ev_[\w-]+<\/code>\n\nTo announce: <code>\/event announce ev_[\w-]+<\/code>$/
+            /^📅 Event created\n\n[A-Za-z]{3}, \d{1,2} [A-Za-z]{3}, \d{2}:\d{2}\n🏟 Courts: \d+ \| .+ \| .+ \| <code>ev_[\w-]+<\/code>$/
           )
         })
 
@@ -502,15 +504,14 @@ describe('event-create', () => {
         expect(successCall![1]).toContain('📅 Event created')
         expect(successCall![1]).toContain('🏟 Courts: 2')
         expect(successCall![1]).toContain(`<code>${createdEvent.id}</code>`)
-        expect(successCall![1]).toContain(
-          `To announce: <code>/event announce ${createdEvent.id}</code>`
-        )
-
-        // Check full message format matches expected pattern
-        // Format: "📅 Event created\n\nDay, DD Mon, HH:mm\n🏟 Courts: N | STATUS | PRIVACY | <code>ev_xxx</code>\nTo announce: <code>/event announce ev_xxx</code>"
-        // Note: nanoid can generate IDs with hyphens and underscores, so we use [\w-]+ instead of \w+
+        expect(successCall![1]).not.toContain('/event announce')
+        expect(successCall![2]?.reply_markup).toMatchObject({
+          inline_keyboard: [
+            [{ text: '📢 Announce', callback_data: `event:announce:${createdEvent.id}` }],
+          ],
+        })
         expect(successCall![1]).toMatch(
-          /^📅 Event created\n\n[A-Za-z]{3}, \d{1,2} [A-Za-z]{3}, \d{2}:\d{2}\n🏟 Courts: \d+ \| .+ \| .+ \| <code>ev_[\w-]+<\/code>\n\nTo announce: <code>\/event announce ev_[\w-]+<\/code>$/
+          /^📅 Event created\n\n[A-Za-z]{3}, \d{1,2} [A-Za-z]{3}, \d{2}:\d{2}\n🏟 Courts: \d+ \| .+ \| .+ \| <code>ev_[\w-]+<\/code>$/
         )
       })
     })
@@ -634,6 +635,7 @@ describe('event-create', () => {
         )
 
         await commandDone
+        await tick()
 
         // Verify event was created
         expect(api.sendMessage).toHaveBeenCalledWith(
@@ -646,6 +648,11 @@ describe('event-create', () => {
         const events = await container.resolve('eventRepository').getEvents()
         const created = events.find((e) => e.courts === 2 && e.status === 'created')
         expect(created).toBeDefined()
+        expect(
+          await container.resolve('participantRepository').getEventParticipants(created!.id)
+        ).toMatchObject([
+          { status: 'in', participations: 1, participant: { telegramId: String(ADMIN_ID) } },
+        ])
       })
 
       it('cancel during wizard → no event created', async () => {
@@ -685,6 +692,7 @@ describe('event-create', () => {
         })
 
         await bot.handleUpdate(update)
+        await tick()
 
         expect(api.sendMessage).toHaveBeenCalledWith(
           TEST_CHAT_ID,
@@ -760,7 +768,7 @@ describe('event-create', () => {
         expect(createdEvent?.status).toBe('created') // should NOT be announced automatically
         expect(createdEvent?.scaffoldId).toBe(scaffold.id)
 
-        // Check success message includes announce instruction
+        // The confirmation has a button tied to this draft.
         expect(api.sendMessage).toHaveBeenCalledWith(
           TEST_CHAT_ID,
           expect.stringContaining(`📅 Event created`),
@@ -778,8 +786,14 @@ describe('event-create', () => {
         )
         expect(api.sendMessage).toHaveBeenCalledWith(
           TEST_CHAT_ID,
-          expect.stringContaining('To announce: <code>/event announce'),
-          expect.anything()
+          expect.not.stringContaining('/event announce'),
+          expect.objectContaining({
+            reply_markup: expect.objectContaining({
+              inline_keyboard: [
+                [{ text: '📢 Announce', callback_data: `event:announce:${createdEvent!.id}` }],
+              ],
+            }),
+          })
         )
 
         // Check that NO announcement was sent (no 🎾 Squash message)

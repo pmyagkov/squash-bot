@@ -23,6 +23,7 @@ interface UserInfo {
 
 // === Callback Types ===
 export interface CallbackTypes {
+  'event:announce': CallbackBaseData & { eventId: string }
   'event:join': CallbackBaseData & UserInfo
   'event:leave': CallbackBaseData & UserInfo
   'event:add-court': CallbackBaseData
